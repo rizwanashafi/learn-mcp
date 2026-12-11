@@ -1,14 +1,19 @@
 import { exports } from "cloudflare:workers";
 import { expect, it } from "vitest";
 
-// What every 2026-07-28 request carries, because there is no handshake.
 const meta = {
   "io.modelcontextprotocol/protocolVersion": "2026-07-28",
   "io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
   "io.modelcontextprotocol/clientCapabilities": {},
 };
 
-async function greet(id: number, name: string) {
+type Result = {
+  isError?: boolean;
+  content: { text: string }[];
+  structuredContent?: { id: string; title: string; notes: { id: string }[] };
+};
+
+async function call(name: string, args: object) {
   const response = await exports.default.fetch("http://localhost/mcp", {
     method: "POST",
     headers: {
@@ -17,58 +22,39 @@ async function greet(id: number, name: string) {
       accept: "application/json, text/event-stream",
       "mcp-protocol-version": "2026-07-28",
       "mcp-method": "tools/call",
-      "mcp-name": "greet",
+      "mcp-name": name,
     },
     body: JSON.stringify({
       jsonrpc: "2.0",
-      id,
+      id: 1,
       method: "tools/call",
-      params: { name: "greet", arguments: { name }, _meta: meta },
+      params: { name, arguments: args, _meta: meta },
     }),
   });
   expect(response.status).toBe(200);
-  return response.json<{ id: number; result: { content: { text: string }[] } }>();
+  return (await response.json<{ result: Result }>()).result;
 }
 
-it("gives each of 20 concurrent callers their own greeting", async () => {
-  const names = Array.from({ length: 20 }, (_, i) => `User-${i}`);
-  // Promise.all starts every request before any of them has finished.
-  const replies = await Promise.all(names.map((name, i) => greet(i, name)));
+it("creates, reads, lists and deletes a note", async () => {
+  const made = await call("create_note", { title: "Karachi Foods", body: "Wants a price list" });
+  const id = made.structuredContent!.id;
 
-  replies.forEach((reply, i) => {
-    expect(reply.id).toBe(i);
-    expect(reply.result.content[0]?.text).toBe(`Hello, ${names[i]}! Nice to meet you.`);
-  });
+  expect((await call("get_note", { id })).structuredContent!.title).toBe("Karachi Foods");
+  expect((await call("list_notes", {})).structuredContent!.notes.map((n) => n.id)).toContain(id);
+  expect((await call("delete_note", { id })).isError).toBeFalsy();
+
+  const gone = await call("get_note", { id });
+  expect(gone.isError).toBe(true);
+  expect(gone.content[0]?.text).toContain("list_notes");
 });
 
-// Older clients (2025-11-25 spec) send no _meta. This case fails if one
-// McpServer is shared between requests.
-it("also keeps 20 concurrent older-style callers apart", async () => {
-  const names = Array.from({ length: 20 }, (_, i) => `User-${i}`);
+it("rejects bad input", async () => {
+  expect((await call("create_note", { title: "", body: "x" })).isError).toBe(true);
+  expect((await call("get_note", { id: "abc" })).isError).toBe(true);
+});
 
-  const replies = await Promise.all(
-    names.map(async (name, id) => {
-      const response = await exports.default.fetch("http://localhost/mcp", {
-        method: "POST",
-        headers: {
-          host: "localhost",
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          "mcp-protocol-version": "2025-11-25",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id,
-          method: "tools/call",
-          params: { name: "greet", arguments: { name } },
-        }),
-      });
-      expect(response.status).toBe(200);
-      return response.text();
-    }),
-  );
-
-  replies.forEach((reply, i) => {
-    expect(reply).toContain(`Hello, ${names[i]}!`);
-  });
+it("keeps 20 concurrent callers apart", async () => {
+  const titles = Array.from({ length: 20 }, (_, i) => `Customer-${i}`);
+  const replies = await Promise.all(titles.map((title) => call("create_note", { title, body: "x" })));
+  replies.forEach((r, i) => expect(r.structuredContent!.title).toBe(titles[i]));
 });
