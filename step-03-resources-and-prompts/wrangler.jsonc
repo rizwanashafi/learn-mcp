@@ -1,0 +1,20 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "learn-mcp-notes",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-12",
+	"kv_namespaces": [
+		{
+			"binding": "NOTES",
+			"id": "3671e9b3a695433e8298c20878798d03"
+		},
+		{
+			"binding": "learn_mcp_notes",
+			"id": "3671e9b3a695433e8298c20878798d03"
+		},
+		{
+			"binding": "y",
+			"id": "4189bb68a41749d7bb0e20ebcdbc0218"
+		}
+	]
+}
