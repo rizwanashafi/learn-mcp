@@ -1,7 +1,6 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
-import { defineConfig } from "vitest/config";
+import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-  // Run the tests inside the Workers runtime, using our Wrangler config.
-  plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" } })],
+	plugins: [cloudflareTest({ config: true })],
 });
