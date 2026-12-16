@@ -3,6 +3,13 @@
 	"name": "learn-mcp-notes",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-13",
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "learn-mcp-step-04-auth",
+			"database_id": "7fe4416a-29fd-4938-947b-e0f981eb7041"
+		}
+	],
 	"kv_namespaces": [
 		{
 			"binding": "NOTES",
