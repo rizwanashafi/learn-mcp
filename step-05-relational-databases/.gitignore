@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.cloudflare/state/
+.cloudflare/output/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+*.log
+.DS_Store
