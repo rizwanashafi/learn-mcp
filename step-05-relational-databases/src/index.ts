@@ -250,6 +250,344 @@ function createServer({ userId, orgId }: RequestContext) {
     },
   );
 
+  // ── Sales schema tools ───────────────────────────────────────────────────────
+
+  const SALES_TABLES = ["customers", "categories", "products", "orders", "order_items"];
+
+  server.registerTool(
+    "describe_schema",
+    {
+      title: "Describe the sales database schema",
+      description:
+        "Show the tables, columns, primary keys and foreign-key links of the normalised sales database " +
+        "(customers, categories, products, orders, order_items). Use this before answering any design " +
+        "question or before calling answer_business_question.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        tables: z.array(
+          z.object({
+            name: z.string(),
+            columns: z.array(
+              z.object({
+                name: z.string(),
+                type: z.string(),
+                nullable: z.boolean(),
+                primaryKey: z.boolean(),
+                foreignKey: z.object({ table: z.string(), column: z.string() }).optional(),
+              }),
+            ),
+          }),
+        ),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      const colRows = (await sql`
+        SELECT table_name, column_name, data_type,
+               CASE WHEN is_nullable = 'YES' THEN true ELSE false END AS nullable
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = ANY(ARRAY['customers','categories','products','orders','order_items'])
+        ORDER BY table_name, ordinal_position
+      `) as { table_name: string; column_name: string; data_type: string; nullable: boolean }[];
+
+      const pkRows = (await sql`
+        SELECT kcu.table_name, kcu.column_name
+        FROM information_schema.key_column_usage kcu
+        JOIN information_schema.table_constraints tc
+          ON tc.constraint_name = kcu.constraint_name
+          AND tc.constraint_schema = kcu.constraint_schema
+        WHERE tc.constraint_type = 'PRIMARY KEY'
+          AND kcu.constraint_schema = 'public'
+          AND kcu.table_name = ANY(ARRAY['customers','categories','products','orders','order_items'])
+      `) as { table_name: string; column_name: string }[];
+
+      const fkRows = (await sql`
+        SELECT kcu.table_name, kcu.column_name,
+               ccu.table_name AS ref_table, ccu.column_name AS ref_column
+        FROM information_schema.key_column_usage kcu
+        JOIN information_schema.referential_constraints rc
+          ON rc.constraint_name = kcu.constraint_name
+          AND rc.constraint_schema = kcu.constraint_schema
+        JOIN information_schema.key_column_usage ccu
+          ON ccu.constraint_name = rc.unique_constraint_name
+          AND ccu.ordinal_position = kcu.ordinal_position
+        WHERE kcu.constraint_schema = 'public'
+          AND kcu.table_name = ANY(ARRAY['customers','categories','products','orders','order_items'])
+      `) as { table_name: string; column_name: string; ref_table: string; ref_column: string }[];
+
+      const pkSet = new Set(pkRows.map((r) => `${r.table_name}.${r.column_name}`));
+      const fkMap = new Map(
+        fkRows.map((r) => [`${r.table_name}.${r.column_name}`, { table: r.ref_table, column: r.ref_column }]),
+      );
+
+      type ColDef = { name: string; type: string; nullable: boolean; primaryKey: boolean; foreignKey?: { table: string; column: string } };
+      const tableMap = new Map<string, { name: string; columns: ColDef[] }>();
+      for (const r of colRows) {
+        if (!tableMap.has(r.table_name)) tableMap.set(r.table_name, { name: r.table_name, columns: [] });
+        tableMap.get(r.table_name)!.columns.push({
+          name: r.column_name,
+          type: r.data_type,
+          nullable: r.nullable,
+          primaryKey: pkSet.has(`${r.table_name}.${r.column_name}`),
+          foreignKey: fkMap.get(`${r.table_name}.${r.column_name}`),
+        });
+      }
+
+      const tables = SALES_TABLES
+        .map((n) => tableMap.get(n))
+        .filter((t): t is NonNullable<typeof t> => t !== undefined);
+
+      const summary = tables
+        .map((t) => {
+          const pk = t.columns.filter((c) => c.primaryKey).map((c) => c.name).join(", ");
+          const fk = t.columns.filter((c) => c.foreignKey).map((c) => `${c.name}→${c.foreignKey!.table}`).join(", ");
+          return `${t.name} (PK: ${pk}${fk ? "; FK: " + fk : ""})`;
+        })
+        .join("\n");
+
+      return reply(summary, { tables });
+    },
+  );
+
+  const questionEnum = z.enum([
+    "monthly_revenue",
+    "top_customers",
+    "top_products",
+    "revenue_by_category",
+    "orders_by_city",
+    "avg_order_value",
+    "products_never_ordered",
+    "busiest_months",
+    "customer_lifetime_value",
+    "recent_orders",
+  ]);
+
+  server.registerTool(
+    "answer_business_question",
+    {
+      title: "Answer a named business question about sales data",
+      description:
+        "Run one of ten fixed, read-only queries against the normalised sales tables for the signed-in " +
+        "company. Each question name maps to a reviewed SQL query; the model never writes SQL. " +
+        "Call describe_schema first to understand the data.",
+      inputSchema: z.object({
+        question: questionEnum.describe(
+          "monthly_revenue: revenue and orders by month | " +
+          "top_customers: top 10 by spend | " +
+          "top_products: top 10 by revenue | " +
+          "revenue_by_category: revenue per category | " +
+          "orders_by_city: orders and revenue by customer city | " +
+          "avg_order_value: average/min/max order total | " +
+          "products_never_ordered: products with no orders | " +
+          "busiest_months: months ranked by order count | " +
+          "customer_lifetime_value: lifetime spend per customer | " +
+          "recent_orders: last 10 orders with totals",
+        ),
+      }),
+      outputSchema: z.object({
+        question: questionEnum,
+        rows: z.array(z.record(z.string(), z.unknown())),
+        rowCount: z.number(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ question }) => {
+      let rows: Record<string, unknown>[] = [];
+      switch (question) {
+        case "monthly_revenue":
+          rows = (await sql`
+            SELECT TO_CHAR(o.order_date, 'YYYY-MM') AS month,
+                   SUM(oi.quantity * oi.unit_price)::text AS revenue,
+                   COUNT(DISTINCT o.id)::text AS order_count
+            FROM orders o JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.org_id = ${orgId}
+            GROUP BY month ORDER BY month
+          `) as Record<string, unknown>[];
+          break;
+        case "top_customers":
+          rows = (await sql`
+            SELECT c.name, c.city,
+                   COUNT(DISTINCT o.id)::text AS order_count,
+                   SUM(oi.quantity * oi.unit_price)::text AS total_spend
+            FROM customers c
+            JOIN orders o ON o.customer_id = c.id AND o.org_id = ${orgId}
+            JOIN order_items oi ON oi.order_id = o.id
+            WHERE c.org_id = ${orgId}
+            GROUP BY c.id, c.name, c.city
+            ORDER BY SUM(oi.quantity * oi.unit_price) DESC LIMIT 10
+          `) as Record<string, unknown>[];
+          break;
+        case "top_products":
+          rows = (await sql`
+            SELECT p.name, cat.name AS category,
+                   SUM(oi.quantity)::text AS units_sold,
+                   SUM(oi.quantity * oi.unit_price)::text AS revenue
+            FROM products p
+            JOIN categories cat ON cat.id = p.category_id
+            JOIN order_items oi ON oi.product_id = p.id
+            JOIN orders o ON o.id = oi.order_id AND o.org_id = ${orgId}
+            WHERE p.org_id = ${orgId}
+            GROUP BY p.id, p.name, cat.name
+            ORDER BY SUM(oi.quantity * oi.unit_price) DESC LIMIT 10
+          `) as Record<string, unknown>[];
+          break;
+        case "revenue_by_category":
+          rows = (await sql`
+            SELECT cat.name AS category,
+                   SUM(oi.quantity * oi.unit_price)::text AS revenue
+            FROM categories cat
+            JOIN products p ON p.category_id = cat.id
+            JOIN order_items oi ON oi.product_id = p.id
+            JOIN orders o ON o.id = oi.order_id AND o.org_id = ${orgId}
+            WHERE cat.org_id = ${orgId}
+            GROUP BY cat.id, cat.name
+            ORDER BY SUM(oi.quantity * oi.unit_price) DESC
+          `) as Record<string, unknown>[];
+          break;
+        case "orders_by_city":
+          rows = (await sql`
+            SELECT c.city,
+                   COUNT(DISTINCT o.id)::text AS order_count,
+                   SUM(oi.quantity * oi.unit_price)::text AS revenue
+            FROM customers c
+            JOIN orders o ON o.customer_id = c.id AND o.org_id = ${orgId}
+            JOIN order_items oi ON oi.order_id = o.id
+            WHERE c.org_id = ${orgId}
+            GROUP BY c.city ORDER BY COUNT(DISTINCT o.id) DESC
+          `) as Record<string, unknown>[];
+          break;
+        case "avg_order_value":
+          rows = (await sql`
+            SELECT ROUND(AVG(order_total)::numeric, 2)::text AS avg_order_value,
+                   MIN(order_total)::text AS min_order,
+                   MAX(order_total)::text AS max_order
+            FROM (
+              SELECT o.id, SUM(oi.quantity * oi.unit_price) AS order_total
+              FROM orders o JOIN order_items oi ON oi.order_id = o.id
+              WHERE o.org_id = ${orgId}
+              GROUP BY o.id
+            ) sub
+          `) as Record<string, unknown>[];
+          break;
+        case "products_never_ordered":
+          rows = (await sql`
+            SELECT p.name, cat.name AS category, p.price::text AS price
+            FROM products p
+            JOIN categories cat ON cat.id = p.category_id
+            LEFT JOIN order_items oi ON oi.product_id = p.id
+            WHERE p.org_id = ${orgId} AND oi.id IS NULL
+            ORDER BY p.name
+          `) as Record<string, unknown>[];
+          break;
+        case "busiest_months":
+          rows = (await sql`
+            SELECT TO_CHAR(o.order_date, 'YYYY-MM') AS month,
+                   COUNT(DISTINCT o.id)::text AS order_count,
+                   COUNT(oi.id)::text AS line_items
+            FROM orders o JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.org_id = ${orgId}
+            GROUP BY month ORDER BY COUNT(DISTINCT o.id) DESC
+          `) as Record<string, unknown>[];
+          break;
+        case "customer_lifetime_value":
+          rows = (await sql`
+            SELECT c.name, c.email, c.city,
+                   COUNT(DISTINCT o.id)::text AS order_count,
+                   SUM(oi.quantity * oi.unit_price)::text AS lifetime_value
+            FROM customers c
+            JOIN orders o ON o.customer_id = c.id AND o.org_id = ${orgId}
+            JOIN order_items oi ON oi.order_id = o.id
+            WHERE c.org_id = ${orgId}
+            GROUP BY c.id, c.name, c.email, c.city
+            ORDER BY SUM(oi.quantity * oi.unit_price) DESC
+          `) as Record<string, unknown>[];
+          break;
+        case "recent_orders":
+          rows = (await sql`
+            SELECT o.order_number, o.order_date::text AS order_date, c.name AS customer,
+                   SUM(oi.quantity * oi.unit_price)::text AS total
+            FROM orders o
+            JOIN customers c ON c.id = o.customer_id
+            JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.org_id = ${orgId}
+            GROUP BY o.id, o.order_number, o.order_date, c.name
+            ORDER BY o.order_date DESC LIMIT 10
+          `) as Record<string, unknown>[];
+          break;
+      }
+      const lines = rows.map((r) => Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(", ")).join("\n");
+      return reply(lines || "No data found.", { question, rows, rowCount: rows.length });
+    },
+  );
+
+  server.registerTool(
+    "compare_designs",
+    {
+      title: "Compare flat vs normalised sales designs",
+      description:
+        "Run the monthly-revenue query against both the original flat spreadsheet (staging.flat_sales) " +
+        "and the normalised tables, then report any update anomalies in the flat design. Use to explain " +
+        "why normalisation matters.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        flatMonthlyRevenue: z.array(z.object({ month: z.string(), revenue: z.number() })),
+        normalizedMonthlyRevenue: z.array(z.object({ month: z.string(), revenue: z.number() })),
+        anomalies: z.array(z.object({ customerName: z.string(), citiesFound: z.array(z.string()) })),
+        summary: z.string(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      const flatRows = (await sql`
+        SELECT TO_CHAR(order_date, 'YYYY-MM') AS month, SUM(total)::text AS revenue
+        FROM staging.flat_sales WHERE org_id = ${orgId}
+        GROUP BY month ORDER BY month
+      `) as { month: string; revenue: string }[];
+
+      const normRows = (await sql`
+        SELECT TO_CHAR(o.order_date, 'YYYY-MM') AS month,
+               SUM(oi.quantity * oi.unit_price)::text AS revenue
+        FROM orders o JOIN order_items oi ON oi.order_id = o.id
+        WHERE o.org_id = ${orgId}
+        GROUP BY month ORDER BY month
+      `) as { month: string; revenue: string }[];
+
+      const anomalyRows = (await sql`
+        SELECT customer_name,
+               array_agg(DISTINCT customer_city ORDER BY customer_city) AS cities
+        FROM staging.flat_sales WHERE org_id = ${orgId}
+        GROUP BY customer_name
+        HAVING COUNT(DISTINCT customer_city) > 1
+        ORDER BY customer_name
+      `) as { customer_name: string; cities: unknown }[];
+
+      const toRevenue = (r: { month: string; revenue: string }) => ({
+        month: r.month,
+        revenue: parseFloat(r.revenue) || 0,
+      });
+
+      const anomalies = anomalyRows.map((r) => ({
+        customerName: r.customer_name,
+        citiesFound: Array.isArray(r.cities)
+          ? (r.cities as string[])
+          : String(r.cities).replace(/[{}]/g, "").split(",").filter(Boolean),
+      }));
+
+      const summaryText =
+        anomalies.length > 0
+          ? `Update anomaly detected: ${anomalies.map((a) => `"${a.customerName}" has city as ${a.citiesFound.join(" and ")}`).join("; ")}. In the normalised design the city is stored once in customers, so one UPDATE fixes all orders.`
+          : "No update anomalies found for this company. The demo company (org_id: demo) has examples if you want to see them.";
+
+      return reply(summaryText, {
+        flatMonthlyRevenue: flatRows.map(toRevenue),
+        normalizedMonthlyRevenue: normRows.map(toRevenue),
+        anomalies,
+        summary: summaryText,
+      });
+    },
+  );
+
   // ── Resource template ────────────────────────────────────────────────────────
 
   server.registerResource(

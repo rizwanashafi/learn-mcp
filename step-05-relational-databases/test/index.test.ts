@@ -55,6 +55,107 @@ beforeAll(async () => {
   await sql`CREATE INDEX IF NOT EXISTS notes_by_org_user ON notes (org_id, user_id, created_at DESC)`;
   await sql`DELETE FROM notes WHERE org_id = ${TEST_ORG_ID}`;
 
+  // ── Sales schema (CREATE TABLE IF NOT EXISTS in dependency order) ───────────
+  await sql`CREATE SCHEMA IF NOT EXISTS staging`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS staging.flat_sales (
+      id SERIAL PRIMARY KEY, org_id TEXT NOT NULL,
+      order_date DATE NOT NULL, order_number TEXT NOT NULL,
+      customer_name TEXT NOT NULL, customer_email TEXT NOT NULL, customer_city TEXT NOT NULL,
+      product_names TEXT NOT NULL, category TEXT NOT NULL,
+      unit_price NUMERIC(10,2) NOT NULL, quantity INTEGER NOT NULL, total NUMERIC(10,2) NOT NULL
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS customers (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, city TEXT NOT NULL,
+      UNIQUE (org_id, email)
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS categories (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id TEXT NOT NULL, name TEXT NOT NULL,
+      UNIQUE (org_id, name)
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS products (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id TEXT NOT NULL, name TEXT NOT NULL,
+      category_id UUID NOT NULL REFERENCES categories(id),
+      price NUMERIC(10,2) NOT NULL CHECK (price > 0),
+      UNIQUE (org_id, name)
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS orders (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id TEXT NOT NULL, customer_id UUID NOT NULL REFERENCES customers(id),
+      order_date DATE NOT NULL, order_number TEXT NOT NULL,
+      UNIQUE (org_id, order_number)
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS order_items (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id TEXT NOT NULL,
+      order_id UUID NOT NULL REFERENCES orders(id),
+      product_id UUID NOT NULL REFERENCES products(id),
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      unit_price NUMERIC(10,2) NOT NULL CHECK (unit_price > 0)
+    )
+  `;
+
+  // Clean up test org sales data (reverse FK order so constraints don't fire).
+  await sql`DELETE FROM order_items WHERE org_id = ${TEST_ORG_ID}`;
+  await sql`DELETE FROM staging.flat_sales WHERE org_id = ${TEST_ORG_ID}`;
+  await sql`DELETE FROM orders WHERE org_id = ${TEST_ORG_ID}`;
+  await sql`DELETE FROM products WHERE org_id = ${TEST_ORG_ID}`;
+  await sql`DELETE FROM categories WHERE org_id = ${TEST_ORG_ID}`;
+  await sql`DELETE FROM customers WHERE org_id = ${TEST_ORG_ID}`;
+
+  // Insert minimal test sales data for TEST_ORG_ID.
+  await sql`
+    INSERT INTO categories (id, org_id, name)
+    VALUES ('f0000000-0000-0000-0000-000000000011', ${TEST_ORG_ID}, 'Test Electronics')
+    ON CONFLICT (org_id, name) DO NOTHING
+  `;
+  await sql`
+    INSERT INTO customers (id, org_id, name, email, city) VALUES
+      ('f0000000-0000-0000-0000-000000000001', ${TEST_ORG_ID}, 'Test Alpha Ltd', 'alpha@test.com', 'Lahore'),
+      ('f0000000-0000-0000-0000-000000000002', ${TEST_ORG_ID}, 'Test Beta Corp',  'beta@test.com',  'Karachi')
+    ON CONFLICT (org_id, email) DO NOTHING
+  `;
+  await sql`
+    INSERT INTO products (id, org_id, name, category_id, price)
+    VALUES ('f0000000-0000-0000-0000-000000000021', ${TEST_ORG_ID}, 'Test Widget', 'f0000000-0000-0000-0000-000000000011', 10000.00)
+    ON CONFLICT (org_id, name) DO NOTHING
+  `;
+  await sql`
+    INSERT INTO orders (id, org_id, customer_id, order_date, order_number) VALUES
+      ('f0000000-0000-0000-0000-000000000031', ${TEST_ORG_ID}, 'f0000000-0000-0000-0000-000000000001', '2025-06-01', 'TEST-ORD-001'),
+      ('f0000000-0000-0000-0000-000000000032', ${TEST_ORG_ID}, 'f0000000-0000-0000-0000-000000000002', '2025-07-15', 'TEST-ORD-002')
+    ON CONFLICT (org_id, order_number) DO NOTHING
+  `;
+  await sql`
+    INSERT INTO order_items (id, org_id, order_id, product_id, quantity, unit_price) VALUES
+      ('f0000000-0000-0000-0000-000000000041', ${TEST_ORG_ID}, 'f0000000-0000-0000-0000-000000000031', 'f0000000-0000-0000-0000-000000000021', 2, 10000.00),
+      ('f0000000-0000-0000-0000-000000000042', ${TEST_ORG_ID}, 'f0000000-0000-0000-0000-000000000032', 'f0000000-0000-0000-0000-000000000021', 1, 10000.00),
+      ('f0000000-0000-0000-0000-000000000043', ${TEST_ORG_ID}, 'f0000000-0000-0000-0000-000000000032', 'f0000000-0000-0000-0000-000000000021', 3, 10000.00)
+    ON CONFLICT (id) DO NOTHING
+  `;
+  // 'Test Alpha Ltd' appears with two cities → update anomaly for compare_designs test.
+  await sql`
+    INSERT INTO staging.flat_sales
+      (org_id, order_date, order_number, customer_name, customer_email, customer_city, product_names, category, unit_price, quantity, total)
+    VALUES
+      (${TEST_ORG_ID}, '2025-06-01', 'TEST-ORD-001', 'Test Alpha Ltd', 'alpha@test.com', 'Lahore',  'Test Widget', 'Test Electronics', 10000.00, 2, 20000.00),
+      (${TEST_ORG_ID}, '2025-06-01', 'TEST-ORD-001', 'Test Alpha Ltd', 'alpha@test.com', 'LHR',    'Test Widget', 'Test Electronics', 10000.00, 2, 20000.00),
+      (${TEST_ORG_ID}, '2025-07-15', 'TEST-ORD-002', 'Test Beta Corp',  'beta@test.com',  'Karachi', 'Test Widget', 'Test Electronics', 10000.00, 4, 40000.00)
+  `;
+
   // Insert test user, org, and membership into D1.
   const now = new Date().toISOString();
   await env.DB
@@ -225,4 +326,54 @@ it("describe_table shows notes columns", async () => {
 it("describe_table returns an error for an unknown table", async () => {
   const result = await call("describe_table", { table: "nonexistent" }, true);
   expect(result.isError).toBe(true);
+});
+
+it("describe_schema returns all five sales tables", async () => {
+  const result = await call("describe_schema", {});
+  const sc = result.structuredContent as { tables: { name: string }[] };
+  const names = sc.tables.map((t) => t.name);
+  expect(names).toContain("customers");
+  expect(names).toContain("categories");
+  expect(names).toContain("products");
+  expect(names).toContain("orders");
+  expect(names).toContain("order_items");
+});
+
+it("describe_schema links orders.customer_id to customers", async () => {
+  const result = await call("describe_schema", {});
+  const sc = result.structuredContent as {
+    tables: { name: string; columns: { name: string; foreignKey?: { table: string } }[] }[];
+  };
+  const ordersTable = sc.tables.find((t) => t.name === "orders");
+  const col = ordersTable?.columns.find((c) => c.name === "customer_id");
+  expect(col?.foreignKey?.table).toBe("customers");
+});
+
+it("answer_business_question monthly_revenue returns test company data", async () => {
+  const result = await call("answer_business_question", { question: "monthly_revenue" });
+  const sc = result.structuredContent as { question: string; rows: { month: string }[]; rowCount: number };
+  expect(sc.question).toBe("monthly_revenue");
+  expect(sc.rows.length).toBeGreaterThan(0);
+  expect(sc.rows.map((r) => r.month)).toContain("2025-06");
+});
+
+it("answer_business_question top_customers includes test customers", async () => {
+  const result = await call("answer_business_question", { question: "top_customers" });
+  const sc = result.structuredContent as { rows: { name: string }[] };
+  expect(sc.rows.map((r) => r.name)).toContain("Test Alpha Ltd");
+});
+
+it("compare_designs detects update anomaly in staging.flat_sales", async () => {
+  const result = await call("compare_designs", {});
+  const sc = result.structuredContent as {
+    flatMonthlyRevenue: { month: string }[];
+    normalizedMonthlyRevenue: { month: string }[];
+    anomalies: { customerName: string; citiesFound: string[] }[];
+    summary: string;
+  };
+  expect(sc.flatMonthlyRevenue.length).toBeGreaterThan(0);
+  expect(sc.normalizedMonthlyRevenue.length).toBeGreaterThan(0);
+  const anomaly = sc.anomalies.find((a) => a.customerName === "Test Alpha Ltd");
+  expect(anomaly).toBeDefined();
+  expect(anomaly!.citiesFound.length).toBeGreaterThan(1);
 });
