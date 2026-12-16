@@ -1,0 +1,3 @@
+# Copy to .dev.vars (it is ignored by Git) and fill in real values.
+BETTER_AUTH_SECRET=replace-with-a-long-random-string
+BETTER_AUTH_URL=http://localhost:5173

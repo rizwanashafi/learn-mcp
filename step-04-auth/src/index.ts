@@ -2,6 +2,7 @@ import { McpServer, ResourceNotFoundError, ResourceTemplate } from "@modelcontex
 import { createMcpHandler, type StatelessMcpHandler } from "agents/mcp/server";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
+import { handleAuthRoutes } from "./routes";
 
 // The short facts about a note. Saved as KV metadata so listing needs no extra reads.
 const summary = z.object({
@@ -195,7 +196,9 @@ function createServer() {
 const handler: StatelessMcpHandler = createMcpHandler(createServer, { route: "/mcp" });
 
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
+    const handled = await handleAuthRoutes(request, env);
+    if (handled) return handled;
     return handler(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
