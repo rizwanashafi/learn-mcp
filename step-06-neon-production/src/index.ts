@@ -1,0 +1,784 @@
+// ZodLazy is marked /*@__PURE__*/ in Zod 4 — esbuild tree-shakes it from the
+// Workers bundle, breaking z.lazy() inside preloadSchemas() (shimsWorkerd.mjs).
+// This named import keeps the assignment alive in the bundle. code 10021.
+import { z, ZodLazy as _ZodLazy } from "zod";
+import { McpServer, ResourceNotFoundError, ResourceTemplate } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "agents/mcp/server";
+import { env } from "cloudflare:workers";
+import { handleAuthRoutes } from "./routes";
+import { type RequestContext, verifyRequest } from "./auth-middleware";
+import { forTenant } from "./db";
+
+// ── Shared helpers ────────────────────────────────────────────────────────────
+
+const fail = (text: string) => ({
+  isError: true,
+  content: [{ type: "text" as const, text }],
+});
+
+const reply = <T extends Record<string, unknown>>(text: string, data: T) => ({
+  content: [{ type: "text" as const, text }],
+  structuredContent: data,
+});
+
+function encodeCursor(offset: number): string { return btoa(String(offset)); }
+function decodeCursor(cursor: string): number {
+  try { return Math.max(0, parseInt(atob(cursor), 10)); }
+  catch { return 0; }
+}
+
+// ── Notes types ───────────────────────────────────────────────────────────────
+
+const tagEnum = z.enum(["call", "meeting", "follow_up", "other"]);
+const summary = z.object({ title: z.string(), tag: tagEnum, createdAt: z.string() });
+type Summary = z.infer<typeof summary>;
+const noteSchema = summary.extend({ id: z.string().uuid(), body: z.string() });
+type Note = z.infer<typeof noteSchema>;
+const noteId = z.string().uuid().describe("Note ID, exactly as returned by list_notes or create_note");
+
+type NoteRow = { id: string; user_id: string; org_id: string; title: string; body: string; tag: string; created_at: string | Date };
+
+function rowToNote(row: NoteRow): Note {
+  const createdAt = row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at;
+  return { id: row.id, title: row.title, tag: row.tag as Summary["tag"], body: row.body, createdAt };
+}
+
+// "not found" is the same message whether the row is missing or belongs to
+// another company: different messages would reveal which IDs exist (book 19.10).
+const notFound = (id: string, kind = "note") =>
+  fail(`No ${kind} has the ID ${id}. Use list_${kind}s to find the right ID.`);
+
+// ── MCP server (one per request, context baked into closure) ─────────────────
+
+function createServer({ userId, orgId }: RequestContext) {
+  const server = new McpServer({ name: "learn-mcp-step-06", version: "0.1.0" });
+  const conn = env.HYPERDRIVE.connectionString;
+
+  // ── Notes tools ────────────────────────────────────────────────────────────
+
+  server.registerTool(
+    "list_notes",
+    {
+      title: "List account notes",
+      description: "List account notes, newest first. Use get_note for the full text.",
+      inputSchema: z.object({
+        limit: z.number().int().min(1).max(50).default(10),
+        cursor: z.string().max(100).optional().describe("nextCursor from the previous page"),
+      }),
+      outputSchema: z.object({
+        notes: z.array(summary.extend({ id: z.string().uuid() })),
+        nextCursor: z.string().optional(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ limit, cursor }) => {
+      const offset = cursor ? decodeCursor(cursor) : 0;
+      return forTenant(conn, orgId, async (sql) => {
+        const rows = await sql<NoteRow[]>`
+          SELECT id, user_id, org_id, title, tag, created_at, body
+          FROM notes
+          WHERE org_id = ${orgId} AND user_id = ${userId}
+          ORDER BY created_at DESC
+          LIMIT ${limit + 1} OFFSET ${offset}
+        `;
+        const hasMore = rows.length > limit;
+        const page = rows.slice(0, limit);
+        const notes = page.map((r) => ({
+          id: r.id,
+          title: r.title,
+          tag: r.tag as Summary["tag"],
+          createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
+        }));
+        const nextCursor = hasMore ? encodeCursor(offset + limit) : undefined;
+        const lines = notes.map((n) => `${n.id}: ${n.title} [${n.tag}]`).join("\n");
+        return reply(
+          (lines || "No notes found.") + (nextCursor ? "\nMore notes are available." : ""),
+          { notes, nextCursor },
+        );
+      });
+    },
+  );
+
+  server.registerTool(
+    "get_note",
+    {
+      title: "Read one account note",
+      description: "Read the full text of one note by ID. Use list_notes to find IDs.",
+      inputSchema: z.object({ id: noteId }),
+      outputSchema: noteSchema,
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id }) => {
+      return forTenant(conn, orgId, async (sql) => {
+        const rows = await sql<NoteRow[]>`
+          SELECT id, user_id, org_id, title, body, tag, created_at
+          FROM notes
+          WHERE id = ${id}::uuid AND org_id = ${orgId} AND user_id = ${userId}
+        `;
+        if (!rows[0]) return notFound(id);
+        const note = rowToNote(rows[0]);
+        return reply(`Saved note:\n${note.title}\n${note.body}`, note);
+      });
+    },
+  );
+
+  server.registerTool(
+    "create_note",
+    {
+      title: "Save a new account note",
+      description: "Save a new account note after a call or meeting. Use when the user asks to note or remember something.",
+      inputSchema: z.object({
+        title: z.string().trim().min(1).max(100).describe("Short title, e.g. the customer's name"),
+        body: z.string().trim().min(1).max(2000).describe("What to remember"),
+        tag: tagEnum.default("other"),
+      }),
+      outputSchema: noteSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    async ({ title, body, tag }) => {
+      return forTenant(conn, orgId, async (sql) => {
+        const rows = await sql<NoteRow[]>`
+          INSERT INTO notes (user_id, org_id, title, body, tag)
+          VALUES (${userId}, ${orgId}, ${title}, ${body}, ${tag})
+          RETURNING id, user_id, org_id, title, body, tag, created_at
+        `;
+        const note = rowToNote(rows[0]!);
+        return reply(`Saved note "${title}" with ID ${note.id}.`, note);
+      });
+    },
+  );
+
+  server.registerTool(
+    "delete_note",
+    {
+      title: "Delete an account note",
+      description: "Permanently delete one account note by ID.",
+      inputSchema: z.object({ id: noteId }),
+      outputSchema: z.object({ id: z.string().uuid(), deleted: z.boolean() }),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    },
+    async ({ id }) => {
+      return forTenant(conn, orgId, async (sql) => {
+        const rows = await sql<{ id: string }[]>`
+          DELETE FROM notes
+          WHERE id = ${id}::uuid AND org_id = ${orgId} AND user_id = ${userId}
+          RETURNING id
+        `;
+        if (!rows[0]) return notFound(id);
+        return reply(`Deleted note ${id}.`, { id: rows[0].id, deleted: true });
+      });
+    },
+  );
+
+  // ── Schema tools ────────────────────────────────────────────────────────────
+
+  server.registerTool(
+    "list_tables",
+    {
+      title: "List database tables",
+      description: "List all tables in the public schema.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({ tables: z.array(z.string()) }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      return forTenant(conn, orgId, async (sql) => {
+        const rows = await sql<{ tablename: string }[]>`
+          SELECT tablename FROM pg_tables
+          WHERE schemaname = 'public' ORDER BY tablename
+        `;
+        const tables = rows.map((r) => r.tablename);
+        return reply(tables.join(", ") || "No tables found.", { tables });
+      });
+    },
+  );
+
+  server.registerTool(
+    "describe_table",
+    {
+      title: "Describe a database table",
+      description: "Show columns, types and nullability for one table. Use list_tables to find names.",
+      inputSchema: z.object({
+        table: z.string().min(1).max(63).regex(/^[a-z_][a-z0-9_]*$/).describe("Table name"),
+      }),
+      outputSchema: z.object({
+        columns: z.array(z.object({ name: z.string(), type: z.string(), nullable: z.boolean() })),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ table }) => {
+      return forTenant(conn, orgId, async (sql) => {
+        const rows = await sql<{ column_name: string; data_type: string; is_nullable: string }[]>`
+          SELECT column_name, data_type, is_nullable
+          FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = ${table}
+          ORDER BY ordinal_position
+        `;
+        if (!rows.length) return fail(`Table "${table}" not found.`);
+        const columns = rows.map((r) => ({
+          name: r.column_name, type: r.data_type, nullable: r.is_nullable === "YES",
+        }));
+        const lines = columns.map((c) => `${c.name} ${c.type}${c.nullable ? "" : " NOT NULL"}`).join("\n");
+        return reply(lines, { columns });
+      });
+    },
+  );
+
+  // ── Sales schema tools ───────────────────────────────────────────────────────
+
+  const SALES_TABLES = ["customers", "categories", "products", "orders", "order_items"];
+
+  server.registerTool(
+    "describe_schema",
+    {
+      title: "Describe the sales database schema",
+      description: "Show tables, columns, PKs and FKs for the normalised sales schema. Call before any design or business question.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        tables: z.array(z.object({
+          name: z.string(),
+          columns: z.array(z.object({
+            name: z.string(), type: z.string(), nullable: z.boolean(), primaryKey: z.boolean(),
+            foreignKey: z.object({ table: z.string(), column: z.string() }).optional(),
+          })),
+        })),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      return forTenant(conn, orgId, async (sql) => {
+        const colRows = await sql<{ table_name: string; column_name: string; data_type: string; nullable: boolean }[]>`
+          SELECT table_name, column_name, data_type,
+                 CASE WHEN is_nullable = 'YES' THEN true ELSE false END AS nullable
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = ANY(ARRAY['customers','categories','products','orders','order_items'])
+          ORDER BY table_name, ordinal_position
+        `;
+        const pkRows = await sql<{ table_name: string; column_name: string }[]>`
+          SELECT kcu.table_name, kcu.column_name
+          FROM information_schema.key_column_usage kcu
+          JOIN information_schema.table_constraints tc
+            ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema
+          WHERE tc.constraint_type = 'PRIMARY KEY'
+            AND kcu.constraint_schema = 'public'
+            AND kcu.table_name = ANY(ARRAY['customers','categories','products','orders','order_items'])
+        `;
+        const fkRows = await sql<{ table_name: string; column_name: string; ref_table: string; ref_column: string }[]>`
+          SELECT kcu.table_name, kcu.column_name,
+                 ccu.table_name AS ref_table, ccu.column_name AS ref_column
+          FROM information_schema.key_column_usage kcu
+          JOIN information_schema.referential_constraints rc
+            ON rc.constraint_name = kcu.constraint_name AND rc.constraint_schema = kcu.constraint_schema
+          JOIN information_schema.key_column_usage ccu
+            ON ccu.constraint_name = rc.unique_constraint_name AND ccu.ordinal_position = kcu.ordinal_position
+          WHERE kcu.constraint_schema = 'public'
+            AND kcu.table_name = ANY(ARRAY['customers','categories','products','orders','order_items'])
+        `;
+
+        const pkSet = new Set(pkRows.map((r) => `${r.table_name}.${r.column_name}`));
+        const fkMap = new Map(fkRows.map((r) => [`${r.table_name}.${r.column_name}`, { table: r.ref_table, column: r.ref_column }]));
+
+        type ColDef = { name: string; type: string; nullable: boolean; primaryKey: boolean; foreignKey?: { table: string; column: string } };
+        const tableMap = new Map<string, { name: string; columns: ColDef[] }>();
+        for (const r of colRows) {
+          if (!tableMap.has(r.table_name)) tableMap.set(r.table_name, { name: r.table_name, columns: [] });
+          tableMap.get(r.table_name)!.columns.push({
+            name: r.column_name, type: r.data_type, nullable: r.nullable,
+            primaryKey: pkSet.has(`${r.table_name}.${r.column_name}`),
+            foreignKey: fkMap.get(`${r.table_name}.${r.column_name}`),
+          });
+        }
+
+        const tables = SALES_TABLES.map((n) => tableMap.get(n)).filter((t): t is NonNullable<typeof t> => t !== undefined);
+        const sumText = tables.map((t) => {
+          const pk = t.columns.filter((c) => c.primaryKey).map((c) => c.name).join(", ");
+          const fk = t.columns.filter((c) => c.foreignKey).map((c) => `${c.name}→${c.foreignKey!.table}`).join(", ");
+          return `${t.name} (PK: ${pk}${fk ? "; FK: " + fk : ""})`;
+        }).join("\n");
+        return reply(sumText, { tables });
+      });
+    },
+  );
+
+  const questionEnum = z.enum([
+    "monthly_revenue", "top_customers", "top_products", "revenue_by_category",
+    "orders_by_city", "avg_order_value", "products_never_ordered",
+    "busiest_months", "customer_lifetime_value", "recent_orders",
+  ]);
+
+  server.registerTool(
+    "answer_business_question",
+    {
+      title: "Answer a named business question about sales data",
+      description: "Run one of ten fixed read-only queries for the signed-in company. Never writes SQL.",
+      inputSchema: z.object({
+        question: questionEnum.describe(
+          "monthly_revenue | top_customers | top_products | revenue_by_category | " +
+          "orders_by_city | avg_order_value | products_never_ordered | " +
+          "busiest_months | customer_lifetime_value | recent_orders",
+        ),
+      }),
+      outputSchema: z.object({ question: questionEnum, rows: z.array(z.record(z.string(), z.unknown())), rowCount: z.number() }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ question }) => {
+      return forTenant(conn, orgId, async (sql) => {
+        let rows: Record<string, unknown>[] = [];
+        switch (question) {
+          case "monthly_revenue":
+            rows = await sql`
+              SELECT TO_CHAR(o.order_date, 'YYYY-MM') AS month,
+                     SUM(oi.quantity * oi.unit_price)::text AS revenue,
+                     COUNT(DISTINCT o.id)::text AS order_count
+              FROM orders o JOIN order_items oi ON oi.order_id = o.id
+              WHERE o.org_id = ${orgId}
+              GROUP BY month ORDER BY month
+            `;
+            break;
+          case "top_customers":
+            rows = await sql`
+              SELECT c.name, c.city,
+                     COUNT(DISTINCT o.id)::text AS order_count,
+                     SUM(oi.quantity * oi.unit_price)::text AS total_spend
+              FROM customers c
+              JOIN orders o ON o.customer_id = c.id AND o.org_id = ${orgId}
+              JOIN order_items oi ON oi.order_id = o.id
+              WHERE c.org_id = ${orgId}
+              GROUP BY c.id, c.name, c.city
+              ORDER BY SUM(oi.quantity * oi.unit_price) DESC LIMIT 10
+            `;
+            break;
+          case "top_products":
+            rows = await sql`
+              SELECT p.name, cat.name AS category,
+                     SUM(oi.quantity)::text AS units_sold,
+                     SUM(oi.quantity * oi.unit_price)::text AS revenue
+              FROM products p
+              JOIN categories cat ON cat.id = p.category_id
+              JOIN order_items oi ON oi.product_id = p.id
+              JOIN orders o ON o.id = oi.order_id AND o.org_id = ${orgId}
+              WHERE p.org_id = ${orgId}
+              GROUP BY p.id, p.name, cat.name
+              ORDER BY SUM(oi.quantity * oi.unit_price) DESC LIMIT 10
+            `;
+            break;
+          case "revenue_by_category":
+            rows = await sql`
+              SELECT cat.name AS category,
+                     SUM(oi.quantity * oi.unit_price)::text AS revenue
+              FROM categories cat
+              JOIN products p ON p.category_id = cat.id
+              JOIN order_items oi ON oi.product_id = p.id
+              JOIN orders o ON o.id = oi.order_id AND o.org_id = ${orgId}
+              WHERE cat.org_id = ${orgId}
+              GROUP BY cat.id, cat.name
+              ORDER BY SUM(oi.quantity * oi.unit_price) DESC
+            `;
+            break;
+          case "orders_by_city":
+            rows = await sql`
+              SELECT c.city,
+                     COUNT(DISTINCT o.id)::text AS order_count,
+                     SUM(oi.quantity * oi.unit_price)::text AS revenue
+              FROM customers c
+              JOIN orders o ON o.customer_id = c.id AND o.org_id = ${orgId}
+              JOIN order_items oi ON oi.order_id = o.id
+              WHERE c.org_id = ${orgId}
+              GROUP BY c.city ORDER BY COUNT(DISTINCT o.id) DESC
+            `;
+            break;
+          case "avg_order_value":
+            rows = await sql`
+              SELECT ROUND(AVG(order_total)::numeric, 2)::text AS avg_order_value,
+                     MIN(order_total)::text AS min_order,
+                     MAX(order_total)::text AS max_order
+              FROM (
+                SELECT o.id, SUM(oi.quantity * oi.unit_price) AS order_total
+                FROM orders o JOIN order_items oi ON oi.order_id = o.id
+                WHERE o.org_id = ${orgId}
+                GROUP BY o.id
+              ) sub
+            `;
+            break;
+          case "products_never_ordered":
+            rows = await sql`
+              SELECT p.name, cat.name AS category, p.price::text AS price
+              FROM products p
+              JOIN categories cat ON cat.id = p.category_id
+              LEFT JOIN order_items oi ON oi.product_id = p.id
+              WHERE p.org_id = ${orgId} AND oi.id IS NULL
+              ORDER BY p.name
+            `;
+            break;
+          case "busiest_months":
+            rows = await sql`
+              SELECT TO_CHAR(o.order_date, 'YYYY-MM') AS month,
+                     COUNT(DISTINCT o.id)::text AS order_count,
+                     COUNT(oi.id)::text AS line_items
+              FROM orders o JOIN order_items oi ON oi.order_id = o.id
+              WHERE o.org_id = ${orgId}
+              GROUP BY month ORDER BY COUNT(DISTINCT o.id) DESC
+            `;
+            break;
+          case "customer_lifetime_value":
+            rows = await sql`
+              SELECT c.name, c.email, c.city,
+                     COUNT(DISTINCT o.id)::text AS order_count,
+                     SUM(oi.quantity * oi.unit_price)::text AS lifetime_value
+              FROM customers c
+              JOIN orders o ON o.customer_id = c.id AND o.org_id = ${orgId}
+              JOIN order_items oi ON oi.order_id = o.id
+              WHERE c.org_id = ${orgId}
+              GROUP BY c.id, c.name, c.email, c.city
+              ORDER BY SUM(oi.quantity * oi.unit_price) DESC
+            `;
+            break;
+          case "recent_orders":
+            rows = await sql`
+              SELECT o.order_number, o.order_date::text AS order_date,
+                     c.name AS customer,
+                     SUM(oi.quantity * oi.unit_price)::text AS total
+              FROM orders o
+              JOIN customers c ON c.id = o.customer_id
+              JOIN order_items oi ON oi.order_id = o.id
+              WHERE o.org_id = ${orgId}
+              GROUP BY o.id, o.order_number, o.order_date, c.name
+              ORDER BY o.order_date DESC LIMIT 10
+            `;
+            break;
+        }
+        const lines = rows.map((r) => Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(", ")).join("\n");
+        return reply(lines || "No data found.", { question, rows, rowCount: rows.length });
+      });
+    },
+  );
+
+  server.registerTool(
+    "compare_designs",
+    {
+      title: "Compare flat vs normalised sales designs",
+      description: "Run monthly-revenue on both the flat spreadsheet and the normalised tables, then report update anomalies.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        flatMonthlyRevenue: z.array(z.object({ month: z.string(), revenue: z.number() })),
+        normalizedMonthlyRevenue: z.array(z.object({ month: z.string(), revenue: z.number() })),
+        anomalies: z.array(z.object({ customerName: z.string(), citiesFound: z.array(z.string()) })),
+        summary: z.string(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      return forTenant(conn, orgId, async (sql) => {
+        const flatRows = await sql<{ month: string; revenue: string }[]>`
+          SELECT TO_CHAR(order_date, 'YYYY-MM') AS month, SUM(total)::text AS revenue
+          FROM staging.flat_sales WHERE org_id = ${orgId}
+          GROUP BY month ORDER BY month
+        `;
+        const normRows = await sql<{ month: string; revenue: string }[]>`
+          SELECT TO_CHAR(o.order_date, 'YYYY-MM') AS month,
+                 SUM(oi.quantity * oi.unit_price)::text AS revenue
+          FROM orders o JOIN order_items oi ON oi.order_id = o.id
+          WHERE o.org_id = ${orgId}
+          GROUP BY month ORDER BY month
+        `;
+        const anomalyRows = await sql<{ customer_name: string; cities: unknown }[]>`
+          SELECT customer_name, array_agg(DISTINCT customer_city ORDER BY customer_city) AS cities
+          FROM staging.flat_sales WHERE org_id = ${orgId}
+          GROUP BY customer_name HAVING COUNT(DISTINCT customer_city) > 1
+          ORDER BY customer_name
+        `;
+        const toRevenue = (r: { month: string; revenue: string }) => ({ month: r.month, revenue: parseFloat(r.revenue) || 0 });
+        const anomalies = anomalyRows.map((r) => ({
+          customerName: r.customer_name,
+          citiesFound: Array.isArray(r.cities)
+            ? (r.cities as string[])
+            : String(r.cities).replace(/[{}]/g, "").split(",").filter(Boolean),
+        }));
+        const summaryText = anomalies.length > 0
+          ? `Update anomaly: ${anomalies.map((a) => `"${a.customerName}" city stored as ${a.citiesFound.join(" and ")}`).join("; ")}.`
+          : "No update anomalies for this company.";
+        return reply(summaryText, {
+          flatMonthlyRevenue: flatRows.map(toRevenue),
+          normalizedMonthlyRevenue: normRows.map(toRevenue),
+          anomalies,
+          summary: summaryText,
+        });
+      });
+    },
+  );
+
+  // ── Production data tools ───────────────────────────────────────────────────
+
+  server.registerTool(
+    "list_orders",
+    {
+      title: "List orders with pagination",
+      description:
+        "Page through orders for the signed-in company, newest first. " +
+        "Optionally filter by customer or date range. Returns a page of rows and a cursor for the next page.",
+      inputSchema: z.object({
+        limit: z.number().int().min(1).max(50).default(20).describe("Rows per page"),
+        cursor: z.string().max(100).optional().describe("nextCursor from the previous page"),
+        customer_id: z.string().uuid().optional().describe("Filter to one customer"),
+        from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Start date YYYY-MM-DD"),
+        to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("End date YYYY-MM-DD"),
+      }),
+      outputSchema: z.object({
+        orders: z.array(z.object({
+          id: z.string(), order_number: z.string(), order_date: z.string(),
+          customer: z.string(), total: z.string(), item_count: z.number(),
+        })),
+        nextCursor: z.string().optional(),
+        summary: z.string(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ limit, cursor, customer_id, from_date, to_date }) => {
+      const offset = cursor ? decodeCursor(cursor) : 0;
+      return forTenant(conn, orgId, async (sql) => {
+        type OrderRow = { id: string; order_number: string; order_date: Date | string; customer: string; total: string; item_count: string };
+        const rows = await sql<OrderRow[]>`
+          SELECT o.id, o.order_number, o.order_date::text AS order_date,
+                 c.name AS customer,
+                 COALESCE(SUM(oi.quantity * oi.unit_price), 0)::text AS total,
+                 COUNT(oi.id)::text AS item_count
+          FROM orders o
+          JOIN customers c ON c.id = o.customer_id
+          LEFT JOIN order_items oi ON oi.order_id = o.id
+          WHERE o.org_id = ${orgId}
+            AND (${customer_id ?? null}::uuid IS NULL OR o.customer_id = ${customer_id ?? null}::uuid)
+            AND (${from_date ?? null}::date IS NULL OR o.order_date >= ${from_date ?? null}::date)
+            AND (${to_date ?? null}::date IS NULL OR o.order_date <= ${to_date ?? null}::date)
+          GROUP BY o.id, o.order_number, o.order_date, c.name
+          ORDER BY o.order_date DESC, o.order_number
+          LIMIT ${limit + 1} OFFSET ${offset}
+        `;
+        const hasMore = rows.length > limit;
+        const page = rows.slice(0, limit);
+        const orders = page.map((r) => ({
+          id: r.id,
+          order_number: r.order_number,
+          order_date: typeof r.order_date === "string" ? r.order_date : r.order_date.toISOString().slice(0, 10),
+          customer: r.customer,
+          total: r.total,
+          item_count: parseInt(r.item_count, 10),
+        }));
+        const nextCursor = hasMore ? encodeCursor(offset + limit) : undefined;
+        const lines = orders.map((o) => `${o.order_number} ${o.order_date} ${o.customer} $${o.total}`).join("\n");
+        return reply(
+          (lines || "No orders found.") + (nextCursor ? "\nMore orders available." : ""),
+          { orders, nextCursor, summary: `${orders.length} order${orders.length !== 1 ? "s" : ""} on this page.` },
+        );
+      });
+    },
+  );
+
+  server.registerTool(
+    "get_sales_summary",
+    {
+      title: "Get sales summary",
+      description: "Return revenue and order-count totals grouped by month, product or customer. Fits in the model's context.",
+      inputSchema: z.object({
+        group_by: z.enum(["month", "product", "customer"]).default("month"),
+        from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Start date YYYY-MM-DD"),
+        to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("End date YYYY-MM-DD"),
+      }),
+      outputSchema: z.object({
+        group_by: z.enum(["month", "product", "customer"]),
+        rows: z.array(z.object({ label: z.string(), revenue: z.string(), order_count: z.string() })),
+        total_revenue: z.string(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ group_by, from_date, to_date }) => {
+      return forTenant(conn, orgId, async (sql) => {
+        type SumRow = { label: string; revenue: string; order_count: string };
+        let rows: SumRow[] = [];
+
+        if (group_by === "month") {
+          rows = await sql<SumRow[]>`
+            SELECT TO_CHAR(o.order_date, 'YYYY-MM') AS label,
+                   SUM(oi.quantity * oi.unit_price)::text AS revenue,
+                   COUNT(DISTINCT o.id)::text AS order_count
+            FROM orders o JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.org_id = ${orgId}
+              AND (${from_date ?? null}::date IS NULL OR o.order_date >= ${from_date ?? null}::date)
+              AND (${to_date ?? null}::date IS NULL OR o.order_date <= ${to_date ?? null}::date)
+            GROUP BY label ORDER BY label
+          `;
+        } else if (group_by === "product") {
+          rows = await sql<SumRow[]>`
+            SELECT p.name AS label,
+                   SUM(oi.quantity * oi.unit_price)::text AS revenue,
+                   COUNT(DISTINCT o.id)::text AS order_count
+            FROM products p
+            JOIN order_items oi ON oi.product_id = p.id
+            JOIN orders o ON o.id = oi.order_id
+            WHERE o.org_id = ${orgId} AND p.org_id = ${orgId}
+              AND (${from_date ?? null}::date IS NULL OR o.order_date >= ${from_date ?? null}::date)
+              AND (${to_date ?? null}::date IS NULL OR o.order_date <= ${to_date ?? null}::date)
+            GROUP BY p.id, p.name ORDER BY SUM(oi.quantity * oi.unit_price) DESC LIMIT 50
+          `;
+        } else {
+          rows = await sql<SumRow[]>`
+            SELECT c.name AS label,
+                   SUM(oi.quantity * oi.unit_price)::text AS revenue,
+                   COUNT(DISTINCT o.id)::text AS order_count
+            FROM customers c
+            JOIN orders o ON o.customer_id = c.id AND o.org_id = ${orgId}
+            JOIN order_items oi ON oi.order_id = o.id
+            WHERE c.org_id = ${orgId}
+              AND (${from_date ?? null}::date IS NULL OR o.order_date >= ${from_date ?? null}::date)
+              AND (${to_date ?? null}::date IS NULL OR o.order_date <= ${to_date ?? null}::date)
+            GROUP BY c.id, c.name ORDER BY SUM(oi.quantity * oi.unit_price) DESC LIMIT 50
+          `;
+        }
+
+        const totalRevenue = rows.reduce((sum, r) => sum + parseFloat(r.revenue || "0"), 0).toFixed(2);
+        const lines = rows.map((r) => `${r.label}: $${r.revenue} (${r.order_count} orders)`).join("\n");
+        return reply(lines || "No data.", { group_by, rows, total_revenue: totalRevenue });
+      });
+    },
+  );
+
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create a new order",
+      description:
+        "Record a new order with its line items for the signed-in company. " +
+        "The current product price is copied into unit_price at creation time. " +
+        "The whole order succeeds or fails as one transaction.",
+      inputSchema: z.object({
+        customer_id: z.string().uuid().describe("Customer ID from the customers table"),
+        order_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Order date YYYY-MM-DD"),
+        items: z.array(z.object({
+          product_id: z.string().uuid().describe("Product ID from the products table"),
+          quantity: z.number().int().min(1).max(1000).describe("Units ordered"),
+        })).min(1).max(100).describe("Line items — at least one"),
+      }),
+      outputSchema: z.object({
+        order_id: z.string().uuid(),
+        order_number: z.string(),
+        total: z.string(),
+        item_count: z.number(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    async ({ customer_id, order_date, items }) => {
+      return forTenant(conn, orgId, async (sql) => {
+        // Verify the customer belongs to this company (RLS also enforces this,
+        // but an explicit check gives a clear error message).
+        const customers = await sql<{ id: string }[]>`
+          SELECT id FROM customers WHERE id = ${customer_id}::uuid AND org_id = ${orgId}
+        `;
+        if (!customers[0]) return notFound(customer_id, "customer");
+
+        // Verify every product belongs to this company and fetch current prices.
+        const productIds = items.map((i) => i.product_id);
+        const products = await sql<{ id: string; price: string }[]>`
+          SELECT id, price::text FROM products
+          WHERE id = ANY(${productIds}::uuid[]) AND org_id = ${orgId}
+        `;
+        const priceMap = new Map(products.map((p) => [p.id, p.price]));
+        const missingProduct = items.find((i) => !priceMap.has(i.product_id));
+        if (missingProduct) return notFound(missingProduct.product_id, "product");
+
+        // Generate a time-based order number (simple, human-readable).
+        const orderNumber = `ORD-${Date.now()}`;
+
+        const [order] = await sql<{ id: string; order_number: string }[]>`
+          INSERT INTO orders (org_id, customer_id, order_date, order_number)
+          VALUES (${orgId}, ${customer_id}::uuid, ${order_date}::date, ${orderNumber})
+          RETURNING id, order_number
+        `;
+
+        let total = 0;
+        for (const item of items) {
+          const unitPrice = parseFloat(priceMap.get(item.product_id)!);
+          total += unitPrice * item.quantity;
+          await sql`
+            INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
+            VALUES (${orgId}, ${order!.id}::uuid, ${item.product_id}::uuid,
+                    ${item.quantity}, ${unitPrice})
+          `;
+        }
+
+        return reply(
+          `Created order ${order!.order_number} with ${items.length} line item${items.length > 1 ? "s" : ""}, total $${total.toFixed(2)}.`,
+          { order_id: order!.id, order_number: order!.order_number, total: total.toFixed(2), item_count: items.length },
+        );
+      });
+    },
+  );
+
+  // ── Resource template ────────────────────────────────────────────────────────
+
+  server.registerResource(
+    "note",
+    new ResourceTemplate("note://{id}", {
+      list: async () => {
+        return forTenant(conn, orgId, async (sql) => {
+          const rows = await sql<{ id: string; title: string }[]>`
+            SELECT id, title FROM notes
+            WHERE org_id = ${orgId} AND user_id = ${userId}
+            ORDER BY created_at DESC LIMIT 100
+          `;
+          return { resources: rows.map((r) => ({ uri: `note://${r.id}`, name: r.title, mimeType: "text/plain" })) };
+        });
+      },
+    }),
+    { title: "Account note", description: "Full text of one account note", mimeType: "text/plain" },
+    async (uri, variables) => {
+      const id = String(variables.id);
+      return forTenant(conn, orgId, async (sql) => {
+        const rows = await sql<NoteRow[]>`
+          SELECT id, user_id, org_id, title, body, tag, created_at
+          FROM notes WHERE id = ${id}::uuid AND org_id = ${orgId} AND user_id = ${userId}
+        `;
+        if (!rows[0]) throw new ResourceNotFoundError(uri.href);
+        const note = rowToNote(rows[0]);
+        return { contents: [{ uri: uri.href, mimeType: "text/plain", text: `${note.title}\n${note.body}` }] };
+      });
+    },
+  );
+
+  // ── Prompt ───────────────────────────────────────────────────────────────────
+
+  server.registerPrompt(
+    "summarize_notes",
+    {
+      title: "Summarize my notes",
+      description: "Summarize account notes, optionally only one tag",
+      argsSchema: z.object({ tag: tagEnum.optional() }),
+    },
+    ({ tag }) => ({
+      messages: [{
+        role: "user" as const,
+        content: {
+          type: "text" as const,
+          text:
+            `Summarize my account notes${tag ? ` tagged "${tag}"` : ""}. ` +
+            "Use list_notes to find them and get_note to read each one. " +
+            "Group by customer, list follow-ups, say if no notes.",
+        },
+      }],
+    }),
+  );
+
+  return server;
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const handled = await handleAuthRoutes(request, env);
+    if (handled) return handled;
+
+    const result = await verifyRequest(request, env);
+    if (!result.ok) return result.response;
+
+    const handler = createMcpHandler(() => createServer(result.context), { route: "/mcp" });
+    return handler(request, env, ctx);
+  },
+} satisfies ExportedHandler<Env>;

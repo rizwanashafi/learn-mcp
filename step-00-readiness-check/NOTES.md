@@ -6,7 +6,7 @@
 |---|---|
 | Operating System | Windows |
 | Git | 2.47.1.windows.1 |
-| Node.js | 22.15.0 — Update required |
+| Node.js | v26.15.0 — Update required |
 | npm | 10.9.2 |
 | Wrangler | 4.172.1 (via npx) |
 | Repository | `rizwanashafi/learn-mcp` |
