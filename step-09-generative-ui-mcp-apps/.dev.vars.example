@@ -1,0 +1,6 @@
+BETTER_AUTH_SECRET=replace-with-32-or-more-random-hex-characters
+BETTER_AUTH_URL=http://localhost:5173
+# Owner connection string for your step-09 Neon branch.
+# Used as the Hyperdrive local connection string (via cloudflare.config.ts)
+# and by test setup + migration scripts. Never commit the real value.
+DATABASE_URL=postgresql://neondb_owner:<password>@ep-<id>.c-8.us-east-1.aws.neon.tech/neondb?sslmode=require

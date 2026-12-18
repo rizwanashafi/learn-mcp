@@ -1,0 +1,5 @@
+1. Standard payment terms are net-14 from the invoice date.
+2. All new accounts must prepay for the first three orders before credit terms are granted.
+3. Overdue balances accrue a late fee of 2% per month with no grace period.
+4. Any account with an overdue balance is suspended from placing new orders until the balance is paid in full.
+5. Credit limits are reviewed annually; requests for increases must be submitted in writing with two trade references.
