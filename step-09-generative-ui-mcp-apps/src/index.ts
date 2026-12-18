@@ -684,14 +684,14 @@ function createServer(ctx: TenantContext) {
     },
     async () => {
       return forTenant(conn, orgId, async (sql) => {
-        type ProdRow = { id: string; sku: string; name: string; price: string };
+        type ProdRow = { id: string; name: string; price: string };
         const products = await sql<ProdRow[]>`
-          SELECT id, sku, name, price::text FROM products
+          SELECT id, name, price::text FROM products
           WHERE org_id = ${orgId} ORDER BY name LIMIT 200
         `;
         return reply(
           `${products.length} product${products.length !== 1 ? "s" : ""} available. Use the form to select items.`,
-          { products },
+          { products: products.map((p) => ({ ...p, sku: p.id.slice(0, 8) })) },
           { _meta: { [RESOURCE_URI_META_KEY]: "ui://widgets/order-form" } },
         );
       });
