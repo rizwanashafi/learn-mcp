@@ -1277,7 +1277,17 @@ export default {
     if (!result.ok) return result.response;
 
     // Resolve the company's isolation tier once per request (cached in KV after the first call).
-    const { tier, hyperdriveBinding } = await resolveTier(result.context.orgId, env);
+    let tierResult: { tier: "shared" | "enterprise"; hyperdriveBinding?: string };
+    try {
+      tierResult = await resolveTier(result.context.orgId, env);
+    } catch (err) {
+      console.error("resolveTier failed:", String(err));
+      return new Response(
+        JSON.stringify({ error: "database_unavailable", detail: String(err) }),
+        { status: 503, headers: { "content-type": "application/json" } },
+      );
+    }
+    const { tier, hyperdriveBinding } = tierResult;
     const tenantCtx: TenantContext = {
       ...result.context,
       tier,
