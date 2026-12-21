@@ -1,0 +1,79 @@
+{
+  "_comment": "Retrieval question set for search_sales_policy. Each item has a 'query' and 'expect', a list of strings that must appear in at least one returned passage. Run with: npm run eval:retrieval",
+  "tool": "search_sales_policy",
+  "threshold": 0.5,
+  "questions": [
+    {
+      "id": "acme-discount-max",
+      "query": "What is the maximum discount a standard customer can receive?",
+      "expect": ["20%"],
+      "company": "acme-corp"
+    },
+    {
+      "id": "acme-discount-combine",
+      "query": "Can a customer use two discount codes at the same time?",
+      "expect": ["cannot be combined", "higher of the two"],
+      "company": "acme-corp"
+    },
+    {
+      "id": "acme-discount-volume",
+      "query": "Is there a volume discount for large orders?",
+      "expect": ["volume discount", "5,000"],
+      "company": "acme-corp"
+    },
+    {
+      "id": "acme-return-window",
+      "query": "How many days does a customer have to return an unopened product?",
+      "expect": ["30 days"],
+      "company": "acme-corp"
+    },
+    {
+      "id": "acme-return-opened",
+      "query": "What happens if a customer returns an opened product?",
+      "expect": ["exchange only", "not cash refund"],
+      "company": "acme-corp"
+    },
+    {
+      "id": "acme-return-defective",
+      "query": "How long does a customer have to report a defective product?",
+      "expect": ["90 days"],
+      "company": "acme-corp"
+    },
+    {
+      "id": "acme-credit-payment",
+      "query": "What are the standard payment terms?",
+      "expect": ["net-30"],
+      "company": "acme-corp"
+    },
+    {
+      "id": "acme-credit-overdue",
+      "query": "What interest is charged on overdue invoices?",
+      "expect": ["1.5%", "per month"],
+      "company": "acme-corp"
+    },
+    {
+      "id": "beta-discount-max",
+      "query": "What is the maximum discount a standard customer can receive?",
+      "expect": ["10%"],
+      "company": "beta-inc"
+    },
+    {
+      "id": "beta-return-window",
+      "query": "How many days does a customer have to return a product?",
+      "expect": ["14 days"],
+      "company": "beta-inc"
+    },
+    {
+      "id": "beta-return-opened",
+      "query": "Can a customer return an opened product?",
+      "expect": ["not eligible", "not returnable", "opened products"],
+      "company": "beta-inc"
+    },
+    {
+      "id": "beta-credit-payment",
+      "query": "What are the standard payment terms?",
+      "expect": ["net-14"],
+      "company": "beta-inc"
+    }
+  ]
+}
