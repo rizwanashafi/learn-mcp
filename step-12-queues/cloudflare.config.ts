@@ -26,7 +26,7 @@ export default defineConfig({
 			// Hyperdrive pools connections to Neon for the Worker.
 			// In production, the id comes from `npx wrangler hyperdrive create`.
 			// Locally, localConnectionString points at the step-12 Neon branch.
-			HYPERDRIVE: bindings.hyperdrive({ id: "35740ec3820e47d5858b4854dd4233b1", dev: { connectionString: localDatabaseUrl } }),
+			HYPERDRIVE: bindings.hyperdrive({ id: "26573db6e43248c3b1f7c5ef06e86c55", dev: { connectionString: localDatabaseUrl } }),
 			// Queue for background bulk order imports.
 			ORDER_IMPORTS_QUEUE: bindings.queue({ name: "learn-mcp-step-12-order-imports" }),
 			// Owner connection — only used by test setup and migration scripts,
