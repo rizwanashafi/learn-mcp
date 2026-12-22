@@ -1,0 +1,9 @@
+{
+  "_comment": "Map each company slug to its org_id from the Better Auth database. Run `npm run embed` after filling these in.",
+  "companies": [
+    {
+      "slug": "acme-corp",
+      "orgId": "9qGGY6qPBelyhJdEhhhTIzSuFmJojiB9"
+    }
+  ]
+}
