@@ -32,7 +32,8 @@ jobs:
 
       - name: Typecheck
         working-directory: step-17-testing-and-observability
-        run: npm run typecheck
+        # Skip 'cf workers types' (needs Cloudflare API token); worker-configuration.d.ts is committed.
+        run: npx tsc --noEmit
 
       - name: Run tests
         working-directory: step-17-testing-and-observability
