@@ -30,6 +30,10 @@ jobs:
         working-directory: step-17-testing-and-observability
         run: npm ci --legacy-peer-deps
 
+      - name: Build widgets
+        working-directory: step-17-testing-and-observability
+        run: npm run build:widgets
+
       - name: Typecheck
         working-directory: step-17-testing-and-observability
         # Skip 'cf workers types' (needs Cloudflare API token); worker-configuration.d.ts is committed.
