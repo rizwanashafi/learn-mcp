@@ -5,7 +5,6 @@ import type { TenantContext } from "./tenant";
 type RouterEnv = {
   HYPERDRIVE: { connectionString: string };
   SETTINGS_KV: KVNamespace;
-  [key: string]: unknown; // allows looking up enterprise Hyperdrive bindings by name
 };
 
 type TierResult = { tier: "shared" | "enterprise"; hyperdriveBinding?: string };
@@ -75,7 +74,7 @@ export function connectionFor(ctx: TenantContext, env: RouterEnv): string {
         `Add a hyperdrive_binding value in the tenants table.`,
       );
     }
-    const binding = env[ctx.hyperdriveBinding] as { connectionString: string } | undefined;
+    const binding = (env as unknown as Record<string, unknown>)[ctx.hyperdriveBinding] as { connectionString: string } | undefined;
     if (!binding?.connectionString) {
       throw new Error(
         `Enterprise tenant "${ctx.orgId}" binding "${ctx.hyperdriveBinding}" is not present ` +
