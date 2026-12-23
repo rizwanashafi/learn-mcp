@@ -43,5 +43,9 @@ export default defineConfig({
       },
     }),
   ],
-  test: { testTimeout: 30000, hookTimeout: 60000 },
+  test: {
+    setupFiles: ["./test/setup.ts"],
+    testTimeout: 30000,
+    hookTimeout: 60000,
+  },
 });
