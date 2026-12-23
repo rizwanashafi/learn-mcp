@@ -17,6 +17,8 @@ import { RESOURCE_MIME_TYPE, RESOURCE_URI_META_KEY } from "@modelcontextprotocol
 import { html as ordersTableHtml } from "./widgets/generated/orders-table";
 import { html as salesChartHtml } from "./widgets/generated/sales-chart";
 import { html as orderFormHtml } from "./widgets/generated/order-form";
+import { html as kpiCardHtml } from "./widgets/generated/kpi-card";
+import { html as reportViewerHtml } from "./widgets/generated/report-viewer";
 import type { SalesReportParams } from "./sales-report-workflow";
 
 // ── Tasks extension helpers ───────────────────────────────────────────────────
@@ -1808,6 +1810,108 @@ function createServer(ctx: TenantContext) {
     },
   );
 
+  // ── KPI dashboard tool ───────────────────────────────────────────────────────
+  // This is the generative-UI entry point: when a user asks "how are we doing?"
+  // or "show me the dashboard", the model calls this tool and the KPI card widget
+  // renders the grid of key metrics inline in the chat.
+
+  server.registerTool(
+    "show_kpi_dashboard",
+    {
+      title: "Show KPI dashboard",
+      description:
+        "Show a KPI dashboard card with key metrics for the company: total revenue, " +
+        "order count, average order value, top customer, top product, and revenue this month. " +
+        "Call this when the user asks 'how are we doing?', 'show me the dashboard', " +
+        "'give me a summary', or any intent that asks for a high-level business overview. " +
+        "Opens an interactive KPI card in Claude.",
+      inputSchema: z.object({
+        from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
+          .describe("Start date YYYY-MM-DD. Defaults to 90 days ago."),
+        to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
+          .describe("End date YYYY-MM-DD. Defaults to today."),
+      }),
+      outputSchema: z.object({
+        period: z.string(),
+        tiles: z.array(z.object({
+          label: z.string(),
+          value: z.string(),
+          note: z.string().optional(),
+        })),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ from_date, to_date }) => {
+      const today = new Date().toISOString().slice(0, 10);
+      const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const df = from_date ?? ninetyDaysAgo;
+      const dt = to_date ?? today;
+
+      return forTenant(conn(), orgId, async (sql) => {
+        const [totals] = await sql<{ revenue: string; order_count: string; avg_order: string }[]>`
+          SELECT
+            COALESCE(SUM(oi.quantity * oi.unit_price), 0)::text AS revenue,
+            COUNT(DISTINCT o.id)::text AS order_count,
+            COALESCE(ROUND(AVG(order_total)::numeric, 2), 0)::text AS avg_order
+          FROM orders o
+          JOIN order_items oi ON oi.order_id = o.id
+          JOIN (
+            SELECT o2.id, SUM(oi2.quantity * oi2.unit_price) AS order_total
+            FROM orders o2 JOIN order_items oi2 ON oi2.order_id = o2.id
+            WHERE o2.org_id = ${orgId}
+              AND o2.order_date BETWEEN ${df}::date AND ${dt}::date
+            GROUP BY o2.id
+          ) sub ON sub.id = o.id
+          WHERE o.org_id = ${orgId}
+            AND o.order_date BETWEEN ${df}::date AND ${dt}::date
+        `;
+
+        const [topCustomer] = await sql<{ name: string; spend: string }[]>`
+          SELECT c.name, SUM(oi.quantity * oi.unit_price)::text AS spend
+          FROM customers c
+          JOIN orders o ON o.customer_id = c.id AND o.org_id = ${orgId}
+          JOIN order_items oi ON oi.order_id = o.id
+          WHERE c.org_id = ${orgId}
+            AND o.order_date BETWEEN ${df}::date AND ${dt}::date
+          GROUP BY c.id, c.name
+          ORDER BY SUM(oi.quantity * oi.unit_price) DESC LIMIT 1
+        `;
+
+        const [topProduct] = await sql<{ name: string; units: string }[]>`
+          SELECT p.name, SUM(oi.quantity)::text AS units
+          FROM products p
+          JOIN order_items oi ON oi.product_id = p.id
+          JOIN orders o ON o.id = oi.order_id AND o.org_id = ${orgId}
+          WHERE p.org_id = ${orgId}
+            AND o.order_date BETWEEN ${df}::date AND ${dt}::date
+          GROUP BY p.id, p.name
+          ORDER BY SUM(oi.quantity) DESC LIMIT 1
+        `;
+
+        const thisMonth = today.slice(0, 7);
+        const [monthRevenue] = await sql<{ revenue: string }[]>`
+          SELECT COALESCE(SUM(oi.quantity * oi.unit_price), 0)::text AS revenue
+          FROM orders o JOIN order_items oi ON oi.order_id = o.id
+          WHERE o.org_id = ${orgId} AND TO_CHAR(o.order_date, 'YYYY-MM') = ${thisMonth}
+        `;
+
+        const tiles = [
+          { label: "Total Revenue", value: `$${parseFloat(totals?.revenue ?? "0").toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
+          { label: "Orders", value: (totals?.order_count ?? "0") },
+          { label: "Avg Order Value", value: `$${parseFloat(totals?.avg_order ?? "0").toFixed(2)}` },
+          { label: "This Month", value: `$${parseFloat(monthRevenue?.revenue ?? "0").toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
+          ...(topCustomer ? [{ label: "Top Customer", value: topCustomer.name, note: `$${parseFloat(topCustomer.spend).toFixed(0)} spent` }] : []),
+          ...(topProduct ? [{ label: "Top Product", value: topProduct.name, note: `${topProduct.units} units sold` }] : []),
+        ];
+
+        const period = `${df} to ${dt}`;
+        const summary = `Revenue: $${parseFloat(totals?.revenue ?? "0").toFixed(2)}, Orders: ${totals?.order_count ?? 0}`;
+        return reply(JSON.stringify({ period, tiles }), { period, tiles },
+          { _meta: { [RESOURCE_URI_META_KEY]: "ui://widgets/kpi-card" } });
+      });
+    },
+  );
+
   // ── Sales-report tools (Tasks extension + fallback) ──────────────────────────
 
   const reportInputSchema = z.object({
@@ -1935,6 +2039,98 @@ function createServer(ctx: TenantContext) {
           result: r.result, error: r.error },
       );
     },
+  );
+
+  // get_report_result — shows a completed report in the report-viewer widget.
+  server.registerTool(
+    "get_report_result",
+    {
+      title: "View completed sales report",
+      description:
+        "Display the results of a completed sales report as an interactive table in Claude. " +
+        "Call this after generate_sales_report finishes to show the report data visually. " +
+        "If the report is still running, it shows the current status instead.",
+      inputSchema: z.object({
+        job_id: z.string().uuid().describe("Job ID returned by generate_sales_report"),
+      }),
+      outputSchema: z.object({
+        reportId: z.string(),
+        dateFrom: z.string(),
+        dateTo: z.string(),
+        status: z.string(),
+        sections: z.array(z.object({
+          title: z.string(),
+          rows: z.array(z.record(z.string(), z.unknown())),
+        })),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ job_id }) => {
+      type ReportRow2 = {
+        id: string; status: string; date_from: string; date_to: string;
+        result: unknown; error: string | null;
+      };
+      const rows = await forTenant(conn(), orgId, async (tx) => tx<ReportRow2[]>`
+        SELECT id, status, date_from, date_to, result, error
+        FROM sales_reports WHERE id = ${job_id} AND org_id = ${orgId}
+      `);
+      if (!rows.length) return fail(`No report with ID ${job_id} for your company.`);
+      const r = rows[0]!;
+
+      type ResultData = { sections?: { title: string; rows: Record<string, unknown>[] }[] };
+      const resultData = r.result as ResultData | null;
+      const sections = resultData?.sections ?? [];
+
+      const payload = {
+        reportId: r.id,
+        dateFrom: r.date_from,
+        dateTo: r.date_to,
+        status: r.status,
+        sections,
+      };
+      return reply(
+        JSON.stringify(payload),
+        payload,
+        { _meta: { [RESOURCE_URI_META_KEY]: "ui://widgets/report-viewer" } },
+      );
+    },
+  );
+
+  // ── Widget resources ─────────────────────────────────────────────────────────
+
+  server.registerResource(
+    "widget-orders-table",
+    "ui://widgets/orders-table",
+    { title: "Orders table widget", description: "Interactive paginated orders table", mimeType: RESOURCE_MIME_TYPE },
+    async () => ({ contents: [{ uri: "ui://widgets/orders-table", mimeType: RESOURCE_MIME_TYPE, text: ordersTableHtml }] }),
+  );
+
+  server.registerResource(
+    "widget-sales-chart",
+    "ui://widgets/sales-chart",
+    { title: "Sales chart widget", description: "Bar chart of revenue by month, product or customer", mimeType: RESOURCE_MIME_TYPE },
+    async () => ({ contents: [{ uri: "ui://widgets/sales-chart", mimeType: RESOURCE_MIME_TYPE, text: salesChartHtml }] }),
+  );
+
+  server.registerResource(
+    "widget-order-form",
+    "ui://widgets/order-form",
+    { title: "Order form widget", description: "Interactive order entry form", mimeType: RESOURCE_MIME_TYPE },
+    async () => ({ contents: [{ uri: "ui://widgets/order-form", mimeType: RESOURCE_MIME_TYPE, text: orderFormHtml }] }),
+  );
+
+  server.registerResource(
+    "widget-kpi-card",
+    "ui://widgets/kpi-card",
+    { title: "KPI dashboard widget", description: "Grid of key-performance tiles", mimeType: RESOURCE_MIME_TYPE },
+    async () => ({ contents: [{ uri: "ui://widgets/kpi-card", mimeType: RESOURCE_MIME_TYPE, text: kpiCardHtml }] }),
+  );
+
+  server.registerResource(
+    "widget-report-viewer",
+    "ui://widgets/report-viewer",
+    { title: "Report viewer widget", description: "Table view of a completed sales report", mimeType: RESOURCE_MIME_TYPE },
+    async () => ({ contents: [{ uri: "ui://widgets/report-viewer", mimeType: RESOURCE_MIME_TYPE, text: reportViewerHtml }] }),
   );
 
   return { server, buildSkillsList, buildSkillsGet };

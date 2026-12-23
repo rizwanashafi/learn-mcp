@@ -25,6 +25,8 @@ const widgets = [
   { name: "orders-table", entry: "src/widgets/orders-table.tsx" },
   { name: "sales-chart", entry: "src/widgets/sales-chart.tsx" },
   { name: "order-form", entry: "src/widgets/order-form.tsx" },
+  { name: "kpi-card", entry: "src/widgets/kpi-card.tsx" },
+  { name: "report-viewer", entry: "src/widgets/report-viewer.tsx" },
 ];
 
 for (const { name, entry } of widgets) {
