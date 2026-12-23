@@ -1,0 +1,62 @@
+﻿{
+  "name": "learn-mcp-step-19",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx wrangler dev",
+    "build": "npx wrangler deploy --dry-run",
+    "deploy": "npx wrangler deploy",
+    "check": "cf workers types && vp check",
+    "format": "vp fmt",
+    "test": "vp test",
+    "typecheck": "cf workers types && tsc --noEmit",
+    "auth:schema": "tsx scripts/generate-auth-schema.ts",
+    "embed": "node --env-file=.dev.vars scripts/embed-policies.mjs",
+    "eval:retrieval": "node scripts/eval-retrieval.mjs",
+    "build:widgets": "node scripts/build-widgets.mjs",
+    "evals": "node evals/run-evals.mjs",
+    "evals:run-tools": "node evals/run-evals.mjs --run-tools",
+    "check:arch": "bash scripts/check-architecture.sh"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
+    "@cloudflare/vitest-plugin": "^1.8.3",
+    "@types/node": "24.19.4",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "cf": "^1.1.0",
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
+    "tsx": "4.23.16",
+    "typescript": "^7.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+    "vite-plus": "1.4.0",
+    "vitest": "5.0.5"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+    "vitest": "5.0.5"
+  },
+  "engines": {
+    "node": "^22.23.0 || ^24.22.0 || ^26.12.0"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "1.7.30",
+    "@better-auth/core": "1.7.30",
+    "@better-auth/mcp": "1.7.30",
+    "@better-auth/oauth-provider": "1.7.30",
+    "@modelcontextprotocol/ext-apps": "^0.1.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.35.1",
+    "better-auth": "1.7.30",
+    "better-call": "1.4.5",
+    "postgres": "^3.4.5",
+    "zod": "4.6.7"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261216.1": true,
+    "core-js-pure@3.52.0": true
+  }
+}
+

@@ -1,0 +1,7 @@
+# Copy this file to .dev.vars and fill in your values.
+# Never commit .dev.vars — it is git-ignored.
+
+BETTER_AUTH_SECRET=<generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))">
+BETTER_AUTH_URL=http://localhost:8787
+DATABASE_URL=<your step-18 Neon branch connection string>
+ANTHROPIC_API_KEY=<your Anthropic API key>
