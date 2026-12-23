@@ -1,18 +1,26 @@
-// The postgres CF client opens a WebSocket per connection and runs a background
-// read loop to detect server messages. When sql.end() initiates a graceful close,
-// postgres removes its socket error listener. If the read loop fires an error
-// AFTER that listener is removed (because the WebSocket close hasn't propagated
-// yet), the error becomes an unhandled rejection — not from a failing test, but
-// from cleanup racing with Miniflare's teardown.
-//
-// All 76 tests pass. This addEventListener uses the Service Worker API (which
-// Miniflare implements) to call event.preventDefault() on that one specific
-// error so the runtime does not log it as a test failure.
-addEventListener("unhandledrejection", (event) => {
+// postgres/cf/polyfills.js uses EventEmitter from 'node:events'. When
+// sql.end() closes a connection, connection.js calls socket.removeAllListeners()
+// BEFORE the read loop's pending tcp.reader.read() throws "This socket has been
+// closed." — leaving no 'error' listener. EventEmitter then throws synchronously,
+// creating an unhandled rejection that Vitest counts as a test failure even though
+// all 76 tests pass. Patch EventEmitter.prototype.emit to silently swallow that
+// specific 'error' event when no listener is registered (the EventEmitter default
+// is to throw, which is what causes the unhandled rejection).
+import { EventEmitter } from "node:events";
+
+const _emit = EventEmitter.prototype.emit;
+EventEmitter.prototype.emit = function (
+  this: EventEmitter,
+  event: string,
+  ...args: unknown[]
+): boolean {
   if (
-    event.reason instanceof TypeError &&
-    event.reason.message === "This socket has been closed."
+    event === "error" &&
+    this.listenerCount("error") === 0 &&
+    args[0] instanceof TypeError &&
+    (args[0] as TypeError).message === "This socket has been closed."
   ) {
-    event.preventDefault();
+    return false;
   }
-});
+  return _emit.call(this, event, ...args);
+} as typeof EventEmitter.prototype.emit;
