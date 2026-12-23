@@ -40,6 +40,17 @@ jobs:
         # .cloudflare/types/ is gitignored; tsconfig uses worker-configuration.d.ts instead.
         run: npx tsc --noEmit
 
+      - name: Check required secrets
+        run: |
+          missing=""
+          [ -z "$DATABASE_URL" ] && missing="$missing STEP17_DATABASE_URL"
+          [ -z "$BETTER_AUTH_SECRET" ] && missing="$missing STEP17_BETTER_AUTH_SECRET"
+          if [ -n "$missing" ]; then
+            echo "ERROR: The following GitHub repository secrets are not set:$missing"
+            echo "Go to: Settings → Secrets and variables → Actions → New repository secret"
+            exit 1
+          fi
+
       - name: Run tests
         working-directory: step-17-testing-and-observability
         run: npm test
