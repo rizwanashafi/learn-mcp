@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-step-17:
+    name: "Step 17 — Typecheck, Tests, Architecture Check"
+    runs-on: ubuntu-latest
+
+    env:
+      BETTER_AUTH_SECRET: ${{ secrets.STEP17_BETTER_AUTH_SECRET }}
+      BETTER_AUTH_URL: http://localhost:5173
+      DATABASE_URL: ${{ secrets.STEP17_DATABASE_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: step-17-testing-and-observability/package-lock.json
+
+      - name: Install dependencies
+        working-directory: step-17-testing-and-observability
+        run: npm ci --legacy-peer-deps
+
+      - name: Typecheck
+        working-directory: step-17-testing-and-observability
+        run: npm run typecheck
+
+      - name: Run tests
+        working-directory: step-17-testing-and-observability
+        run: npm test
+
+      - name: Architecture check
+        working-directory: step-17-testing-and-observability
+        run: bash scripts/check-architecture.sh

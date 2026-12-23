@@ -1,0 +1,5 @@
+1. Standard customers receive a maximum discount of 20% on any single order.
+2. New customers (first order within 90 days of account creation) receive a one-time welcome discount of 10% applied automatically at checkout.
+3. Discounts cannot be combined; the higher of the two rates applies when a customer qualifies for more than one.
+4. Orders above $5,000 may receive an additional volume discount of up to 5%, subject to manager approval.
+5. Discount requests above the stated limits require written sign-off from the sales director before the order is confirmed.

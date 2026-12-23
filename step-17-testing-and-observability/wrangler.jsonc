@@ -1,0 +1,83 @@
+﻿{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "learn-mcp-step-17",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-23",
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "learn-mcp-step-17-auth",
+			"database_id": "a91c6089-361e-4438-94d2-cdff321bc54f",
+			"migrations_dir": "migrations/d1"
+		}
+	],
+	"kv_namespaces": [
+		{
+			"binding": "SETTINGS_KV",
+			"id": "e14c342bde2149ac90b543ba6f7da7c8"
+		}
+	],
+	"hyperdrive": [
+		{
+			"binding": "HYPERDRIVE",
+			"id": "464ac82fe1f5440fbd9b1b755a25662a"
+		}
+	],
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "USER_STATE",
+				"class_name": "UserState"
+			}
+		]
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": [
+				"UserState"
+			]
+		}
+	],
+	"ai": {
+		"binding": "AI"
+	},
+	"queues": {
+		"producers": [
+			{
+				"binding": "ORDER_IMPORTS_QUEUE",
+				"queue": "learn-mcp-step-17-order-imports"
+			}
+		],
+		"consumers": [
+			{
+				"queue": "learn-mcp-step-17-order-imports",
+				"max_batch_size": 50,
+				"max_batch_timeout": 10,
+				"max_retries": 3,
+				"dead_letter_queue": "learn-mcp-step-17-order-imports-dlq"
+			},
+			{
+				"queue": "learn-mcp-step-17-order-imports-dlq",
+				"max_batch_size": 50,
+				"max_batch_timeout": 10,
+				"max_retries": 1
+			}
+		]
+	},
+	"workflows": [
+		{
+			"name": "learn-mcp-step-17-order-processor",
+			"binding": "ORDER_PROCESSOR",
+			"class_name": "OrderProcessorWorkflow"
+		},
+		{
+			"name": "learn-mcp-step-17-sales-report",
+			"binding": "SALES_REPORT",
+			"class_name": "SalesReportWorkflow"
+		}
+	]
+}
+
+
+
