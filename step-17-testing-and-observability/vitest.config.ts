@@ -4,16 +4,18 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
-// Load DATABASE_URL from .dev.vars using an absolute path so it works
-// regardless of which directory the vitest process starts in.
+// Load DATABASE_URL for the Miniflare Hyperdrive override.
+// Priority: process.env (CI sets it as a job-level env var) → .dev.vars (local dev).
 const __dir = dirname(fileURLToPath(import.meta.url));
-let localDatabaseUrl = "";
-try {
-  for (const line of readFileSync(join(__dir, ".dev.vars"), "utf8").split("\n")) {
-    const m = line.match(/^DATABASE_URL=(.+)/);
-    if (m) { localDatabaseUrl = m[1].trim(); break; }
-  }
-} catch { /* no .dev.vars in CI or production */ }
+let localDatabaseUrl = process.env["DATABASE_URL"] ?? "";
+if (!localDatabaseUrl) {
+  try {
+    for (const line of readFileSync(join(__dir, ".dev.vars"), "utf8").split("\n")) {
+      const m = line.match(/^DATABASE_URL=(.+)/);
+      if (m) { localDatabaseUrl = m[1].trim(); break; }
+    }
+  } catch { /* no .dev.vars in CI */ }
+}
 
 export default defineConfig({
   plugins: [
