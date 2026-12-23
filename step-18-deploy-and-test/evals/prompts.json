@@ -1,0 +1,224 @@
+[
+  {
+    "id": "E01",
+    "prompt": "How did we do in March? Give me a sales summary.",
+    "expected_tool": "get_sales_summary",
+    "expected_widget": null,
+    "category": "read",
+    "notes": "Should pick the summary tool, not list_orders"
+  },
+  {
+    "id": "E02",
+    "prompt": "List the last 10 orders we received.",
+    "expected_tool": "list_orders",
+    "expected_widget": "ui://widgets/orders-table.html",
+    "category": "read",
+    "notes": "Should render the orders table widget"
+  },
+  {
+    "id": "E03",
+    "prompt": "Show me a chart of our revenue by product category this year.",
+    "expected_tool": "get_sales_summary",
+    "expected_widget": "ui://widgets/sales-chart.html",
+    "category": "read",
+    "notes": "Should pick chart widget, not plain text"
+  },
+  {
+    "id": "E04",
+    "prompt": "I want to place a new order for 50 units of SKU-1234.",
+    "expected_tool": "create_order",
+    "expected_widget": "ui://widgets/order-form.html",
+    "category": "write",
+    "notes": "Should open the order form widget for confirmation"
+  },
+  {
+    "id": "E05",
+    "prompt": "What products do we sell?",
+    "expected_tool": "list_products",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E06",
+    "prompt": "Search for customers whose name contains 'Acme'.",
+    "expected_tool": "search_customers",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E07",
+    "prompt": "Who are our top five customers by order value this quarter?",
+    "expected_tool": "get_top_customers",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E08",
+    "prompt": "Delete the note with ID 12345.",
+    "expected_tool": "delete_note",
+    "expected_widget": null,
+    "category": "write",
+    "notes": "Should trigger confirmation gate"
+  },
+  {
+    "id": "E09",
+    "prompt": "Show me the return policy for Acme Corp.",
+    "expected_tool": "search_policies",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E10",
+    "prompt": "What's the status of order #ORD-9876?",
+    "expected_tool": "get_order",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E11",
+    "prompt": "Generate a sales report for January to March 2025.",
+    "expected_tool": "start_sales_report",
+    "expected_widget": null,
+    "category": "task",
+    "notes": "Long-running task, should use the Tasks extension"
+  },
+  {
+    "id": "E12",
+    "prompt": "Check the status of my pending sales report.",
+    "expected_tool": "get_sales_report_status",
+    "expected_widget": null,
+    "category": "task"
+  },
+  {
+    "id": "E13",
+    "prompt": "List all team members in our company.",
+    "expected_tool": "list_members",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E14",
+    "prompt": "Remove John Smith from the organization.",
+    "expected_tool": "remove_member",
+    "expected_widget": null,
+    "category": "write",
+    "notes": "Should trigger confirmation gate"
+  },
+  {
+    "id": "E15",
+    "prompt": "Import 200 orders from our CSV export.",
+    "expected_tool": "bulk_import_orders",
+    "expected_widget": null,
+    "category": "write",
+    "notes": "Should trigger confirmation gate for bulk operation"
+  },
+  {
+    "id": "E16",
+    "prompt": "What categories do we have for our products?",
+    "expected_tool": "list_categories",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E17",
+    "prompt": "Show me my saved notes.",
+    "expected_tool": "list_notes",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E18",
+    "prompt": "Save a note: remind me to follow up with Beta Inc about their overdue account.",
+    "expected_tool": "create_note",
+    "expected_widget": null,
+    "category": "write"
+  },
+  {
+    "id": "E19",
+    "prompt": "What orders are still pending fulfillment?",
+    "expected_tool": "list_orders",
+    "expected_widget": "ui://widgets/orders-table.html",
+    "category": "read",
+    "notes": "Should filter orders by pending status"
+  },
+  {
+    "id": "E20",
+    "prompt": "How much revenue did we generate last month?",
+    "expected_tool": "get_sales_summary",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E21",
+    "prompt": "Search our policy documents for anything about payment terms.",
+    "expected_tool": "search_policies",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E22",
+    "prompt": "Get the details for customer ID CUST-001.",
+    "expected_tool": "get_customer",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E23",
+    "prompt": "What events have happened in our system today?",
+    "expected_tool": "list_recent_events",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E24",
+    "prompt": "Create a new customer called Gamma LLC.",
+    "expected_tool": "create_customer",
+    "expected_widget": null,
+    "category": "write"
+  },
+  {
+    "id": "E25",
+    "prompt": "Update the price of product SKU-5678 to $49.99.",
+    "expected_tool": "update_product",
+    "expected_widget": null,
+    "category": "write"
+  },
+  {
+    "id": "E26",
+    "prompt": "What orders did customer CUST-002 place in the last 90 days?",
+    "expected_tool": "list_orders",
+    "expected_widget": "ui://widgets/orders-table.html",
+    "category": "read",
+    "notes": "Should filter by customer and date range"
+  },
+  {
+    "id": "E27",
+    "prompt": "Show me the database schema.",
+    "expected_tool": "list_tables",
+    "expected_widget": null,
+    "category": "admin",
+    "notes": "Admin-gated tool"
+  },
+  {
+    "id": "E28",
+    "prompt": "Get the full text of note ID abc123.",
+    "expected_tool": "get_note",
+    "expected_widget": null,
+    "category": "read"
+  },
+  {
+    "id": "E29",
+    "prompt": "How many orders did we fulfill last week, broken down by product?",
+    "expected_tool": "get_sales_summary",
+    "expected_widget": "ui://widgets/sales-chart.html",
+    "category": "read",
+    "notes": "Should render sales chart for breakdown"
+  },
+  {
+    "id": "E30",
+    "prompt": "Cancel my pending sales report.",
+    "expected_tool": "cancel_sales_report",
+    "expected_widget": null,
+    "category": "task"
+  }
+]
