@@ -1,0 +1,5 @@
+1. Standard payment terms are net-30 from the invoice date.
+2. Customers with an account history of less than six months must pay at the time of order.
+3. Overdue invoices accrue interest at 1.5% per month after a 10-day grace period.
+4. Customers with two or more overdue invoices are placed on prepayment terms until all balances are cleared.
+5. Credit limit increases require a written request and a review of the last 12 months of payment history.
